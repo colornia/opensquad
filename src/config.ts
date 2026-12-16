@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { isIP } from "node:net";
+import { parseRole, type BotRole } from "./planner/roles";
 export class ConfigurationError extends Error {
   constructor(
     public setting: string,
@@ -52,6 +53,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
       "COMMAND_PREFIX",
       "指令前缀不能为空或包含换行，可以使用 !bot。",
     );
+  const squadPrefix = (env.SQUAD_PREFIX ?? "!squad").trim();
+  if (!squadPrefix || /[\r\n]/.test(squadPrefix))
+    throw new ConfigurationError(
+      "SQUAD_PREFIX",
+      "小队广播前缀不能为空或包含换行，可以使用 !squad。",
+    );
+  const rawRole = (env.BOT_ROLE ?? "generalist").trim();
+  const role: BotRole | null = parseRole(rawRole);
+  if (!role)
+    throw new ConfigurationError(
+      "BOT_ROLE",
+      "角色只能是 generalist、gatherer、guardian 或 scout。",
+    );
   return {
     host,
     port: integer("MC_PORT", 25565, 1, 65535, env),
@@ -59,6 +73,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     auth: auth as "offline" | "microsoft",
     version: env.MC_VERSION || undefined,
     prefix,
+    squadPrefix,
+    role,
     allowedPlayers: (env.ALLOWED_PLAYERS ?? "")
       .split(",")
       .map((s) => s.trim())
@@ -69,6 +85,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     maxCollect: integer("MAX_COLLECT", 16, 1, 64, env),
     timeout: integer("ACTION_TIMEOUT_MS", 45000, 1000, 300000, env),
     hostileRadius: integer("HOSTILE_RADIUS", 12, 1, 32, env),
+    llmMaxCallsPerSession: integer(
+      "LLM_MAX_CALLS_PER_SESSION",
+      50,
+      1,
+      1000,
+      env,
+    ),
+    llmCooldownMs: integer("LLM_COOLDOWN_MS", 2000, 0, 60000, env),
   };
 }
 export type Config = ReturnType<typeof loadConfig>;

@@ -15,6 +15,7 @@ function main() {
     memory,
     (text) => adapter.say(text),
     config.timeout,
+    config.role,
   );
   bindChatSession(adapter.bot, controller, config, {
     ready(respawned) {

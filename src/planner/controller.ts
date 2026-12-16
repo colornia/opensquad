@@ -4,6 +4,7 @@ import type { Brain } from "../brain";
 import { MemoryStore, MemoryWriteError } from "../memory/store";
 import { isChinese, chineseReply, chineseItemName } from "./language";
 import { interruptible } from "./cancellation";
+import { canEngageMelee, ROLES, roleLabel, type BotRole } from "./roles";
 export class Controller {
   private active?: AbortController;
   private running = false;
@@ -13,13 +14,17 @@ export class Controller {
   private session = 0;
   private task?: Intent;
   private mode?: { kind: "follow" | "protect" | "attack"; player: string };
+  private role: BotRole;
   constructor(
     private skills: Skills,
     private brain: Brain,
     private memory: MemoryStore,
     private say: (text: string) => void,
     private timeout = 45000,
-  ) {}
+    initialRole: BotRole = "generalist",
+  ) {
+    this.role = initialRole;
+  }
   private stopSkills(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.mode = undefined;
@@ -68,10 +73,12 @@ export class Controller {
     if (this.mode) {
       const { kind, player } = this.mode;
       return zh
-        ? `当前模式：${kind === "follow" ? "跟随" : kind === "protect" ? "保护" : "攻击"}${kind === "attack" ? "附近怪物" : ` ${player}`}。`
-        : `Active mode: ${kind}${kind === "attack" ? " nearby hostile mobs" : ` ${player}`}.`;
+        ? `当前模式：${kind === "follow" ? "跟随" : kind === "protect" ? "保护" : "攻击"}${kind === "attack" ? "附近怪物" : ` ${player}`}（角色：${roleLabel(this.role, true)}）。`
+        : `Active mode: ${kind}${kind === "attack" ? " nearby hostile mobs" : ` ${player}`} (role: ${this.role}).`;
     }
-    return zh ? "我现在空闲，可以叫我一起走。" : "Idle and ready for a task.";
+    return zh
+      ? `我现在空闲，可以叫我一起走（角色：${roleLabel(this.role, true)}）。`
+      : `Idle and ready for a task (role: ${this.role}).`;
   }
   async handle(player: string, text: string) {
     const session = this.session;
@@ -88,8 +95,27 @@ export class Controller {
     if (intent.kind === "help") {
       say(
         zh
-          ? "跟着我 | 停下 | 过来 | 收集 橡木 3 | 给我 橡木 3 | 保护我 | 攻击 | 状态 | 背包 | 记住 <偏好> | 回忆 | 忘记我"
-          : "follow me | stop | come here | collect oak_log 3 | give me oak_log 3 | protect me | attack nearby hostile mobs | status | inventory | remember <preference> | memory | forget me",
+          ? "跟着我 | 停下 | 过来 | 收集 橡木 3 | 给我 橡木 3 | 保护我 | 攻击 | 状态 | 背包 | 角色 | 切换角色 <全能|采集手|护卫|侦察手> | 记住 <偏好> | 回忆 | 忘记我"
+          : "follow me | stop | come here | collect oak_log 3 | give me oak_log 3 | protect me | attack nearby hostile mobs | status | inventory | role | set role <generalist|gatherer|guardian|scout> | remember <preference> | memory | forget me",
+      );
+      return;
+    }
+    if (intent.kind === "role") {
+      if (!intent.role) {
+        const meta = ROLES[this.role];
+        emit(
+          zh
+            ? `当前角色：${meta.zh}（${meta.summaryZh}）。可用「切换角色 采集手/护卫/侦察手/全能」调整。`
+            : `Current role: ${meta.en} (${meta.summaryEn}). Switch with set role <generalist|gatherer|guardian|scout>.`,
+        );
+        return;
+      }
+      this.role = intent.role;
+      const meta = ROLES[this.role];
+      emit(
+        zh
+          ? `已切换为「${meta.zh}」：${meta.summaryZh}。`
+          : `Switched role to ${meta.en}: ${meta.summaryEn}.`,
       );
       return;
     }
@@ -190,10 +216,23 @@ export class Controller {
         );
         return;
       }
+      if (intent.kind === "attack" && !canEngageMelee(this.role)) {
+        emit(
+          zh
+            ? `我当前是「${roleLabel(this.role, true)}」，不主动近战。要我迎战，请先说「切换角色 护卫」。`
+            : `My current role is ${this.role}, so I avoid melee combat. Say "set role guardian" first if you want me to fight.`,
+        );
+        return;
+      }
       if (intent.kind === "chat") {
         const replyWork = interruptible(
           this.brain.reply(
-            { player, text: intent.text, memory: this.memory.get(player) },
+            {
+              player,
+              text: intent.text,
+              memory: this.memory.get(player),
+              role: this.role,
+            },
             abort.signal,
           ),
           abort.signal,
@@ -214,8 +253,12 @@ export class Controller {
           reject(new Error("Action timed out; stopped."));
         }, this.timeout);
       });
+      const effectiveKind =
+        intent.kind === "squad_rally"
+          ? ROLES[this.role].rallyAction
+          : intent.kind;
       const action = async () => {
-        switch (intent.kind) {
+        switch (effectiveKind) {
           case "follow":
             return this.skills.follow(player);
           case "come":
@@ -225,14 +268,22 @@ export class Controller {
           case "attack":
             return this.skills.attack();
           case "collect":
-            return this.skills.collect(intent.item, intent.count, abort.signal);
+            if (intent.kind === "collect")
+              return this.skills.collect(
+                intent.item,
+                intent.count,
+                abort.signal,
+              );
+            break;
           case "give":
-            return this.skills.give(
-              player,
-              intent.item,
-              intent.count,
-              abort.signal,
-            );
+            if (intent.kind === "give")
+              return this.skills.give(
+                player,
+                intent.item,
+                intent.count,
+                abort.signal,
+              );
+            break;
         }
         throw new Error("Unsupported action");
       };
@@ -240,11 +291,11 @@ export class Controller {
       const result = await Promise.race([work, deadline]);
       abort.signal.throwIfAborted();
       if (
-        intent.kind === "follow" ||
-        intent.kind === "protect" ||
-        intent.kind === "attack"
+        effectiveKind === "follow" ||
+        effectiveKind === "protect" ||
+        effectiveKind === "attack"
       )
-        this.mode = { kind: intent.kind, player };
+        this.mode = { kind: effectiveKind, player };
       say(result);
       try {
         this.memory.event(player, result);

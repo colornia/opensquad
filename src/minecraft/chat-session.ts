@@ -6,7 +6,9 @@ import { addressed } from "../planner/router";
 export function bindChatSession(
   bot: Pick<Bot, "on" | "removeListener" | "username">,
   controller: Pick<Controller, "handle" | "invalidate">,
-  config: Pick<Config, "prefix" | "allowedPlayers">,
+  config: Pick<Config, "prefix" | "allowedPlayers"> & {
+    squadPrefix?: string;
+  },
   callbacks: {
     ready?: (respawned: boolean) => void;
     error?: (error: unknown) => void;
@@ -35,7 +37,12 @@ export function bindChatSession(
       (config.allowedPlayers.length && !config.allowedPlayers.includes(player))
     )
       return;
-    const text = addressed(message, config.prefix, bot.username);
+    const text = addressed(
+      message,
+      config.prefix,
+      bot.username,
+      config.squadPrefix,
+    );
     if (text === null) return;
     void controller.handle(player, text).catch((error: unknown) => {
       callbacks.error?.(error);

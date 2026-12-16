@@ -1,4 +1,5 @@
 import { itemAliases } from "../skills/items";
+import { parseRole, type BotRole } from "./roles";
 
 export type Intent =
   | {
@@ -10,9 +11,11 @@ export type Intent =
         | "attack"
         | "help"
         | "recall"
-        | "forget";
+        | "forget"
+        | "squad_rally";
     }
   | { kind: "status" | "inventory" }
+  | { kind: "role"; role?: BotRole }
   | { kind: "invalid"; message: string }
   | { kind: "collect" | "give"; item: string; count: number }
   | { kind: "remember"; preference: string }
@@ -53,6 +56,20 @@ export function route(text: string): Intent {
   if (/^(inventory|背包|背包里有什么)$/i.test(s)) return { kind: "inventory" };
   if (/^(memory|回忆)$/i.test(s)) return { kind: "recall" };
   if (/^(forget me|忘记我|删除我的记忆)$/i.test(s)) return { kind: "forget" };
+  if (/^(rally|各就各位|集合)$/i.test(s)) return { kind: "squad_rally" };
+  if (/^(role|角色|我是谁)$/i.test(s)) return { kind: "role" };
+  const roleSwitch = s.match(/^(?:role|set role|切换角色|角色)\s+(.+)$/i);
+  if (roleSwitch) {
+    const parsed = parseRole(roleSwitch[1]);
+    if (!parsed)
+      return {
+        kind: "invalid",
+        message: /[\u3400-\u9fff]/u.test(s)
+          ? "角色只能设为：全能、采集手、护卫、侦察手。"
+          : "Role must be generalist, gatherer, guardian, or scout.",
+      };
+    return { kind: "role", role: parsed };
+  }
   const remember = s.match(/^(?:remember|记住)\s+(.+)$/i);
   if (remember)
     return { kind: "remember", preference: remember[1].slice(0, 200) };
@@ -98,8 +115,11 @@ export function addressed(
   message: string,
   prefix: string,
   username: string,
+  squadPrefix?: string,
 ): string | null {
-  for (const p of [prefix, `${username}:`])
+  const prefixes = [prefix, `${username}:`];
+  if (squadPrefix) prefixes.push(squadPrefix);
+  for (const p of prefixes)
     if (
       message.toLowerCase().startsWith(p.toLowerCase()) &&
       (p.endsWith(":") ||
